@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "kipris": {
+      "command": "uv",
+      "args": ["run", "--no-dev", "python", "-m", "kipris_mcp.server"],
+      "cwd": ".",
+      "env_vars": [
+        "KIPRIS_API_KEY",
+        "KIPRIS_CACHE_DIR",
+        "KIPRIS_SEARCH_CACHE_TTL_SECONDS",
+        "KIPRIS_DETAIL_CACHE_TTL_SECONDS",
+        "KIPRIS_DRAWING_CACHE_TTL_SECONDS"
+      ]
+    }
+  }
+}
