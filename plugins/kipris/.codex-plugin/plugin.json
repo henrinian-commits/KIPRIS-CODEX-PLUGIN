@@ -1,12 +1,17 @@
 {
   "name": "kipris",
-  "version": "0.1.0",
+  "version": "0.1.0+codex.20260810033630",
   "description": "Local Korean patent search and full-text research through KIPRIS Plus",
   "author": {
     "name": "Local developer"
   },
   "license": "MIT",
-  "keywords": ["KIPRIS", "Korean patent", "MCP", "patent search"],
+  "keywords": [
+    "KIPRIS",
+    "Korean patent",
+    "MCP",
+    "patent search"
+  ],
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
@@ -15,7 +20,9 @@
     "longDescription": "Explicitly invoked Korean patent research using a local STDIO MCP server, the official KIPRIS Plus REST API, persistent caching, and bounded PDF extraction.",
     "developerName": "Local developer",
     "category": "Productivity",
-    "capabilities": ["Read"],
+    "capabilities": [
+      "Read"
+    ],
     "defaultPrompt": [
       "삼성전자 HBM 관련 최근 한국 특허를 찾아줘.",
       "선택한 특허의 대표도면을 보여줘.",
