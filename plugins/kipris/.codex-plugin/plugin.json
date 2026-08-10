@@ -1,6 +1,6 @@
 {
   "name": "kipris",
-  "version": "0.1.0+codex.20260810033630",
+  "version": "0.1.0+codex.20260810074123",
   "description": "Local Korean patent search and full-text research through KIPRIS Plus",
   "author": {
     "name": "Local developer"
@@ -24,9 +24,9 @@
       "Read"
     ],
     "defaultPrompt": [
-      "삼성전자 HBM 관련 최근 한국 특허를 찾아줘.",
-      "선택한 특허의 대표도면을 보여줘.",
-      "공보 전문에서 독립청구항을 읽어줘."
+      "\uc0bc\uc131\uc804\uc790 HBM \uad00\ub828 \ucd5c\uadfc \ud55c\uad6d \ud2b9\ud5c8\ub97c \ucc3e\uc544\uc918.",
+      "\uc120\ud0dd\ud55c \ud2b9\ud5c8\uc758 \ub300\ud45c\ub3c4\uba74\uc744 \ubcf4\uc5ec\uc918.",
+      "\uacf5\ubcf4 \uc804\ubb38\uc5d0\uc11c \ub3c5\ub9bd\uccad\uad6c\ud56d\uc744 \uc77d\uc5b4\uc918."
     ]
   }
 }
