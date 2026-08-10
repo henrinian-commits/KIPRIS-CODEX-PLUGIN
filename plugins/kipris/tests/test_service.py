@@ -6,7 +6,7 @@ import httpx
 import pytest
 from pypdf import PdfWriter
 
-from kipris_mcp.errors import DownloadError, ValidationError
+from kipris_mcp.errors import ApiError, DownloadError, ValidationError
 from kipris_mcp.service import KiprisService
 
 
@@ -26,6 +26,51 @@ async def test_search_cache_and_no_fulltext_call(settings, search_xml) -> None:
     assert second["cache_hit"] is True
     assert len(paths) == 1
     assert all("FullText" not in path for path in paths)
+
+
+@pytest.mark.asyncio
+async def test_search_rights_sort_and_exact_filter_share_api_cache(settings, search_xml) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, content=search_xml)
+
+    service = KiprisService(settings, transport=httpx.MockTransport(handler))
+    matched = await service.search_patents(
+        applicant="Samsung",
+        right_type="patent",
+        sort_field="publication",
+        sort_order="asc",
+        exact_terms=["HBM", "stacked memory"],
+        exact_match_fields="title_or_abstract",
+        exact_match_mode="all",
+        page=1,
+        page_size=100,
+    )
+    unmatched = await service.search_patents(
+        applicant="Samsung",
+        right_type="patent",
+        sort_field="publication",
+        sort_order="asc",
+        exact_terms=["not present"],
+        page=1,
+        page_size=100,
+    )
+    await service.aclose()
+
+    query = seen[0].url.params
+    assert query["patent"] == "true"
+    assert query["utility"] == "false"
+    assert query["sortSpec"] == "OPD"
+    assert query["descSort"] == "false"
+    assert len(seen) == 1
+    assert matched["returned_count"] == 1
+    assert matched["review_scope"]["screened_count"] == 1
+    assert matched["review_scope"]["api_total_count"] == 1
+    assert matched["patents"][0]["matched_terms"] == ["HBM", "stacked memory"]
+    assert unmatched["returned_count"] == 0
+    assert unmatched["cache_hit"] is True
 
 
 @pytest.mark.asyncio
@@ -80,12 +125,12 @@ async def test_exact_date_allowed_but_unverified_range_rejected(settings, search
 
 
 @pytest.mark.asyncio
-async def test_get_patent_detail_cache_never_calls_fulltext(settings, search_xml) -> None:
+async def test_get_patent_detail_cache_never_calls_fulltext(settings, detail_xml) -> None:
     paths: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         paths.append(request.url.path)
-        return httpx.Response(200, content=search_xml)
+        return httpx.Response(200, content=detail_xml)
 
     service = KiprisService(settings, transport=httpx.MockTransport(handler))
     first = await service.get_patent("10-2024-0001234", None, None)
@@ -94,7 +139,40 @@ async def test_get_patent_detail_cache_never_calls_fulltext(settings, search_xml
     assert first["application_number"] == "1020240001234"
     assert second["cache_hit"] is True
     assert len(paths) == 1
+    assert "getBibliographyDetailInfoSearch" in paths[0]
     assert all("FullText" not in path for path in paths)
+
+
+@pytest.mark.asyncio
+async def test_get_patent_resolves_secondary_identifier_exactly(
+    settings, search_xml, detail_xml
+) -> None:
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if "getAdvancedSearch" in request.url.path:
+            return httpx.Response(200, content=search_xml)
+        return httpx.Response(200, content=detail_xml)
+
+    service = KiprisService(settings, transport=httpx.MockTransport(handler))
+    result = await service.get_patent(None, "10-2025-0012345", None)
+    await service.aclose()
+    assert result["application_number"] == "1020240001234"
+    assert result["identifier_used"] == {"publication_number": "1020250012345"}
+    assert len(paths) == 2
+    assert "getBibliographyDetailInfoSearch" in paths[1]
+
+
+@pytest.mark.asyncio
+async def test_get_patent_never_substitutes_nearby_search_result(settings, search_xml) -> None:
+    service = KiprisService(
+        settings,
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=search_xml)),
+    )
+    with pytest.raises(ApiError, match="No exact KIPRIS patent matched"):
+        await service.get_patent(None, "10-2025-9999999", None)
+    await service.aclose()
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,22 @@ async def test_search_xml_parsing_and_key_transport(settings, search_xml) -> Non
     assert "ServiceKey=test-secret-key" in seen_url
 
 
+def test_bibliography_detail_parsing_omits_claims_and_addresses(detail_xml) -> None:
+    from kipris_mcp.xmlutil import parse_xml
+
+    root = parse_xml(detail_xml, 100_000)
+    result = KiprisClient.parse_bibliography_detail(root)
+    assert result["application_number"] == "1020240001234"
+    assert result["publication_number"] == "1020250012345"
+    assert result["announcement_number"] == "1020260000456"
+    assert result["registration_number"] == "102345678"
+    assert result["claim_count"] == 3
+    assert result["applicants"][0]["name"] == "Samsung Electronics"
+    assert "address" not in result["applicants"][0]
+    assert "claim" not in result
+    assert "Claim text" not in str(result)
+
+
 @pytest.mark.asyncio
 async def test_empty_result(settings) -> None:
     xml = (
