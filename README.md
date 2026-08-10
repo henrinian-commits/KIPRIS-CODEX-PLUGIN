@@ -90,15 +90,7 @@ uv --version
 다른 설치 방법은 [uv 공식 설치 문서](https://docs.astral.sh/uv/getting-started/installation/)를
 참고하십시오.
 
-### 2. 의존성 설치
-
-저장소 루트에서 실행합니다.
-
-```powershell
-uv sync --project .\plugins\kipris --no-dev
-```
-
-### 3. KIPRIS AccessKey 설정
+### 2. KIPRIS AccessKey 설정
 
 실제 키를 파일이나 명령 예시에 적지 마십시오. Codex 데스크톱이 재시작 후에도 읽도록
 Windows 사용자 환경변수에 설정합니다.
@@ -116,7 +108,7 @@ $env:KIPRIS_API_KEY="여기에_실제_REST_ACCESSKEY"
 `.env` 자동 로딩은 의도적으로 지원하지 않습니다. `.env.example`에는 placeholder만 있으며
 `.env`는 `.gitignore`에 포함되어 있습니다.
 
-### 4. 로컬 marketplace 등록
+### 3. 로컬 marketplace 등록
 
 절대 경로를 사용하십시오. 아래 예시의 경로는 이 작업공간 기준입니다.
 
@@ -125,10 +117,16 @@ codex plugin marketplace add "C:\Users\motiv\antigravity\kipris-patent-search"
 codex plugin add kipris@personal
 ```
 
+플러그인 설치 전에는 `plugins\kipris` 안에서 `uv sync`, pytest, Ruff를 실행하지 마십시오.
+Codex CLI는 Git 추적 여부와 무관하게 플러그인 소스 디렉터리 전체를 설치 캐시로 읽습니다.
+특히 Codex 샌드박스가 만든 `.pytest_cache`에 일반 Windows 사용자 읽기 권한이 없으면
+`failed to read plugin source directory: 액세스가 거부되었습니다. (os error 5)`가 발생할 수
+있습니다. MCP 서버의 첫 실행 때 `uv run`이 설치 캐시 안에서 런타임 의존성을 준비합니다.
+
 그 다음 ChatGPT/Codex 데스크톱 앱을 완전히 재시작하고 새 작업을 여십시오. 플러그인 화면의
 Personal 소스에서도 `KIPRIS`를 설치할 수 있습니다.
 
-### 5. 직접 MCP로만 등록하는 대안
+### 4. 직접 MCP로만 등록하는 대안
 
 플러그인을 쓰지 않을 때는 Codex의 **Settings -> MCP servers -> Add server**에서 STDIO를
 선택하고 다음처럼 등록할 수 있습니다.
@@ -204,10 +202,18 @@ KIPRIS 공식 2024 가이드는 무료 사용자의 모든 상품 합산 호출�
 실제 API 키 없이 전부 mock으로 실행됩니다.
 
 ```powershell
+$env:UV_PROJECT_ENVIRONMENT = (Join-Path (Get-Location) ".venv")
+$env:UV_CACHE_DIR = (Join-Path (Get-Location) ".uv-cache")
+$env:RUFF_CACHE_DIR = (Join-Path (Get-Location) ".ruff_cache\kipris")
+$env:PYTHONPYCACHEPREFIX = (Join-Path (Get-Location) ".pycache\kipris")
 uv sync --project .\plugins\kipris --extra dev
 uv run --project .\plugins\kipris ruff check .\plugins\kipris\src .\plugins\kipris\tests
 uv run --project .\plugins\kipris pytest .\plugins\kipris\tests
 ```
+
+위 설정은 `.venv`, uv/Ruff 캐시, Python bytecode와 pytest 캐시를 배포 대상인
+`plugins\kipris` 밖에 둡니다. pytest 캐시는 `pyproject.toml`에 따라 저장소 루트의
+`.pytest_cache\kipris`에 생성됩니다.
 
 MCP startup/schema는 실제 STDIO subprocess로 `initialize`와 `tools/list`까지 검증했습니다.
 

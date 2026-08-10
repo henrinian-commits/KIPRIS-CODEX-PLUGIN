@@ -33,6 +33,7 @@ packages = ["src/kipris_mcp"]
 [tool.pytest.ini_options]
 addopts = "-q"
 asyncio_mode = "auto"
+cache_dir = "../../.pytest_cache/kipris"
 testpaths = ["tests"]
 
 [tool.ruff]
@@ -41,4 +42,3 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
-
