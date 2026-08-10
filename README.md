@@ -1,257 +1,244 @@
-# 🇰🇷 Korean Patent MCP
+# KIPRIS - Codex용 한국 특허 검색 플러그인
 
-> **[한국어 문서는 아래에 있습니다](#-기능) / Korean documentation below**
+KIPRIS Plus의 공식 REST API를 사용하는 개인용 로컬 도구입니다. Windows의 Codex에서
+설치할 수 있는 플러그인과, 플러그인이 실행하는 STDIO MCP 서버를 한 저장소에 담았습니다.
 
-MCP (Model Context Protocol) server for KIPRIS (Korean Intellectual Property Rights Information Service) API.
+- 로컬 STDIO만 사용합니다. 별도 HTTP 서버, 포트, Docker, VPS가 필요 없습니다.
+- 외부 프록시, Smithery, LobeHub, telemetry, analytics, 외부 OCR/LLM을 사용하지 않습니다.
+- API 키는 `KIPRIS_API_KEY` 환경변수에서만 읽습니다.
+- 검색/상세/도면/PDF를 로컬에 캐시해 월 1,000건 제한을 아낍니다.
+- 일반 검색과 상세 조회만으로 전문 PDF를 자동 다운로드하지 않습니다.
 
-## English Documentation
+## MCP 서버와 Codex 플러그인의 차이
 
-### Overview
+`plugins/kipris/src/kipris_mcp`는 KIPRIS에 접속하는 실제 STDIO MCP 서버입니다. 이 서버는
+5개 도구, 입력 스키마, 캐시와 보안 검증을 제공합니다.
 
-This MCP server enables AI assistants (Claude Desktop, Cursor, Windsurf, etc.) to search and analyze Korean patents through natural language queries. It connects to the official KIPRIS Plus Open API provided by the Korean Intellectual Property Office (KIPO).
+`plugins/kipris/.codex-plugin/plugin.json`, `.mcp.json`, `skills/`는 그 서버를 Codex에
+설치 가능한 하나의 플러그인으로 묶습니다. 스킬은 검색 -> 선택 -> 상세 -> 사용자가 요청한
+경우에만 도면/전문을 읽는 작업 순서를 Codex에 알려줍니다.
 
-### Features
+## 공식 사양 확인 결과
 
-| Tool | Description |
-|------|-------------|
-| `kipris_search_patents` | Search patents by applicant name |
-| `kipris_get_patent_detail` | Get detailed patent information by application number |
-| `kipris_get_citing_patents` | Find patents that cite a specific patent |
+현재 KIPRIS Plus의 `특허·실용 공개·등록공보` REST 상품에는 다음이 공식 제공됩니다.
 
-### Quick Start
+- `getAdvancedSearch`: 키워드, 출원인, 발명자, 각종 번호, IPC, 날짜 검색
+- `cpcSearchInfo`: CPC 검색
+- `getReprsntFloorPlanInfoSearch`: 대표도면 다운로드 경로
+- `getPubFullTextInfoSearch`: 공개공보 PDF 다운로드 경로
+- `getAnnFullTextInfoSearch`: 공고공보 PDF 다운로드 경로
 
-```bash
-# Install via Smithery (recommended)
-npx -y @smithery/cli install korean-patent-mcp --client claude
+공식 예시는 `http://plus.kipris.or.kr/kipo-api/kipi/...`와 `ServiceKey`를 사용합니다. 이
+구현은 실제 연결 확인 결과 지원되는 HTTPS를 기본으로 사용하며, 환경변수
+`KIPRIS_API_KEY`의 REST AccessKey를 `ServiceKey` 요청 파라미터로 전달합니다.
 
-# Or install via uv
-uv pip install git+https://github.com/Tech-curator/korean-patent-mcp.git
+참고한 공식 문서:
+
+- [KIPRIS Plus 특허·실용 공개·등록공보](https://plus.kipris.or.kr/portal/data/apiClas/DBII_000000000000001/view.do?kppBCode=KPP010000&kppMCode=KPP010100&kppSCode=KPP010101&menuNo=210020&subTab=SC001)
+- [KIPRISPlus Open API 개발 가이드(2024.03)](https://plus.kipris.or.kr/portal/bbs/view.do?bbsId=B0000001&nttId=1060)
+- [OpenAI 플러그인 패키징](https://developers.openai.com/plugins/build/plugins)
+- [Codex MCP 설정](https://learn.chatgpt.com/docs/extend/mcp)
+- [Codex 플러그인 사용](https://learn.chatgpt.com/docs/plugins)
+
+## 제공 도구
+
+### `search_patents`
+
+키워드, 출원인, 발명자, 출원번호, 공개번호, 공고번호, 등록번호, IPC, CPC, 정확한 날짜로
+특허·실용신안을 검색합니다. 제목, 각 번호, 날짜, 출원인, 상태, 초록 등 KIPRIS 응답에
+포함된 값을 반환합니다. 검색 중 전문 PDF는 받지 않습니다.
+
+CPC는 공식 별도 오퍼레이션이므로 다른 조건과 한 번에 결합하지 않습니다. 먼저 CPC로
+검색한 뒤 결과를 좁히십시오.
+
+### `get_patent`
+
+출원번호, 공개번호, 등록번호 중 하나로 한 건의 요약/서지정보를 가져옵니다. 전문 PDF는
+받지 않습니다.
+
+### `get_representative_drawing`
+
+사용자가 대표도면을 명시적으로 요청했을 때만 공식 경로를 조회하고 이미지를 영구 캐시에
+저장합니다. 검증된 공식 URL과 로컬 파일 경로를 반환합니다.
+
+### `read_fulltext`
+
+사용자가 전문, 공보, 청구항, 명세서, 실시예, 도면 또는 특정 페이지를 명시적으로 요청한
+경우에만 호출해야 합니다. 공개/공고 PDF를 캐시하고 다음 section을 지원합니다.
+
+`abstract`, `claims`, `independent_claims`, `description`, `embodiments`, `drawings`, `full`
+
+`pages="10-20"`처럼 페이지를 지정할 수 있습니다. 큰 결과는 `chunk`, `next_chunk`로
+나눕니다. 기본 응답 상한은 24,000자입니다.
+
+### `get_usage_stats`
+
+현재 월의 로컬 추정 API 호출 수, 검색/상세/전문경로/대표도면 조회 수, cache hit/miss,
+저장된 PDF 개수와 캐시 위치를 보여줍니다. KIPRIS 계정의 공식 잔여량은 아닙니다.
+
+## Windows 설치
+
+### 1. uv 설치
+
+공식 WinGet 패키지를 권장합니다.
+
+```powershell
+winget install --id=astral-sh.uv -e
+uv --version
 ```
 
-### Requirements
+다른 설치 방법은 [uv 공식 설치 문서](https://docs.astral.sh/uv/getting-started/installation/)를
+참고하십시오.
 
-- Python 3.10+
-- KIPRIS Plus Open API Key ([Get your key here](https://plus.kipris.or.kr))
+### 2. 의존성 설치
 
-### Configuration
+저장소 루트에서 실행합니다.
 
-Set the `KIPRIS_API_KEY` environment variable:
-
-```bash
-export KIPRIS_API_KEY="your_api_key_here"
+```powershell
+uv sync --project .\plugins\kipris --no-dev
 ```
 
-Or add to your MCP client configuration:
+### 3. KIPRIS AccessKey 설정
 
-```json
-{
-  "mcpServers": {
-    "korean-patent": {
-      "command": "uv",
-      "args": ["run", "korean-patent-mcp"],
-      "env": {
-        "KIPRIS_API_KEY": "your_api_key_here"
-      }
-    }
-  }
-}
+실제 키를 파일이나 명령 예시에 적지 마십시오. Codex 데스크톱이 재시작 후에도 읽도록
+Windows 사용자 환경변수에 설정합니다.
+
+```powershell
+[Environment]::SetEnvironmentVariable("KIPRIS_API_KEY", "여기에_실제_REST_ACCESSKEY", "User")
 ```
 
-### Example Queries
+현재 PowerShell에서만 시험하려면 다음을 사용합니다.
 
-- "Search for Samsung Electronics' registered patents"
-- "Get details for patent application number 1020200123456"
-- "Find patents that cite application 1020180056789"
-
----
-
-## 한국어 문서
-
-한국 특허정보 검색서비스(KIPRIS) API를 위한 MCP(Model Context Protocol) 서버입니다.
-
-Claude Desktop, Cursor, Windsurf 또는 다른 MCP 클라이언트와 연동하여 자연어로 한국 특허를 검색하고 분석할 수 있습니다.
-
-[![Smithery](https://smithery.ai/badge/korean-patent-mcp)](https://smithery.ai/server/korean-patent-mcp)
-
-## ✨ 기능
-
-### Core Tools
-
-| Tool | 설명 |
-|------|------|
-| `kipris_search_patents` | 출원인명으로 특허 검색 |
-| `kipris_get_patent_detail` | 출원번호로 특허 상세 정보 조회 |
-| `kipris_get_citing_patents` | 특정 특허를 인용한 후행 특허 조회 |
-
-### Extended Tools (향후 구현 예정)
-
-- [ ] `kipris_get_cpc_codes` - CPC 분류 코드 조회
-- [ ] `kipris_get_inventors` - 발명자 정보 조회
-- [ ] `kipris_check_rejection` - 거절 여부 확인
-- [ ] `kipris_analyze_rejection_reason` - 거절 사유 분석
-
-## 🚀 설치 방법
-
-### 방법 1: Smithery를 통한 설치 (권장)
-
-```bash
-# Smithery CLI 설치 (처음 한 번만)
-npm install -g @smithery/cli
-
-# Korean Patent MCP 서버 설치
-smithery install korean-patent-mcp --client claude
+```powershell
+$env:KIPRIS_API_KEY="여기에_실제_REST_ACCESSKEY"
 ```
 
-### 방법 2: uv를 사용한 로컬 설치
+`.env` 자동 로딩은 의도적으로 지원하지 않습니다. `.env.example`에는 placeholder만 있으며
+`.env`는 `.gitignore`에 포함되어 있습니다.
 
-```bash
-# 저장소 클론
-git clone https://github.com/khreat/korean-patent-mcp.git
-cd korean-patent-mcp
+### 4. 로컬 marketplace 등록
 
-# uv로 설치 (권장)
-uv pip install -e .
+절대 경로를 사용하십시오. 아래 예시의 경로는 이 작업공간 기준입니다.
 
-# 또는 pip으로 설치
-pip install -e .
+```powershell
+codex plugin marketplace add "C:\Users\motiv\antigravity\kipris-patent-search"
+codex plugin add kipris@personal
 ```
 
-### 요구사항
+그 다음 ChatGPT/Codex 데스크톱 앱을 완전히 재시작하고 새 작업을 여십시오. 플러그인 화면의
+Personal 소스에서도 `KIPRIS`를 설치할 수 있습니다.
 
-- Python 3.10+
-- KIPRIS Plus Open API 키 ([발급 사이트](https://plus.kipris.or.kr))
+### 5. 직접 MCP로만 등록하는 대안
 
-## 🔧 설정
+플러그인을 쓰지 않을 때는 Codex의 **Settings -> MCP servers -> Add server**에서 STDIO를
+선택하고 다음처럼 등록할 수 있습니다.
 
-### API 키 설정
+- name: `kipris`
+- command: `uv`
+- cwd: `C:\Users\motiv\antigravity\kipris-patent-search\plugins\kipris`
+- args: `run`, `--no-dev`, `python`, `-m`, `kipris_mcp.server`
+- 전달할 환경변수: `KIPRIS_API_KEY`
 
-`.env` 파일을 생성하고 API 키를 설정합니다:
+저장 후 MCP 서버를 Restart하십시오.
 
-```bash
-echo "KIPRIS_API_KEY=your_api_key_here" > .env
+## 실제 사용
+
+공식 Codex/ChatGPT 플러그인 UI는 `@`로 특정 플러그인을 명시 호출할 수 있습니다.
+
+```text
+@KIPRIS 삼성전자 HBM 관련 최근 한국 특허를 찾아줘.
 ```
 
-또는 환경변수로 설정:
+검색 결과 뒤에는 같은 작업 안에서 자연스럽게 이어갈 수 있습니다.
 
-```bash
-export KIPRIS_API_KEY="your_api_key_here"
+```text
+3번 상세정보 보여줘.
+대표도면 보여줘.
+공보 전문을 읽고 독립청구항을 분석해줘.
 ```
 
-## 🔌 클라이언트 연동
+새로운 주제에서 다시 KIPRIS 검색을 시작할 때는 `@KIPRIS`를 명시하는 것이 가장 확실합니다.
+플러그인/스킬/도구 설명은 unrelated conversation에서 자동 사용하지 말도록 강하게 제한하지만,
+현재 공개 문서에서 플러그인 수준의 절대적인 “disabled-by-default” 강제 플래그는 확인되지
+않았습니다.
 
-### Claude Desktop
+## 캐시
 
-`~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) 또는 
-`%APPDATA%\Claude\claude_desktop_config.json` (Windows) 파일을 편집합니다:
+Windows 기본 위치:
 
-```json
-{
-  "mcpServers": {
-    "korean-patent": {
-      "command": "uv",
-      "args": ["run", "korean-patent-mcp"],
-      "env": {
-        "KIPRIS_API_KEY": "your_api_key_here"
-      }
-    }
-  }
-}
+```text
+%LOCALAPPDATA%\KIPRIS-MCP\cache
 ```
 
-### Cursor / Windsurf
+- 검색 TTL: 20분 (`KIPRIS_SEARCH_CACHE_TTL_SECONDS`)
+- 상세 TTL: 7일 (`KIPRIS_DETAIL_CACHE_TTL_SECONDS`)
+- 대표도면 메타데이터 TTL: 30일 (`KIPRIS_DRAWING_CACHE_TTL_SECONDS`)
+- 다운로드한 PDF: 만료 없이 영구 보관
 
-MCP 설정에서 다음을 추가합니다:
+위치는 `KIPRIS_CACHE_DIR`로 바꿀 수 있습니다. 캐시를 삭제하려면 Codex를 종료한 뒤:
 
-```json
-{
-  "korean-patent": {
-    "command": "uv",
-    "args": ["run", "korean-patent-mcp"],
-    "env": {
-      "KIPRIS_API_KEY": "your_api_key_here"
-    }
-  }
-}
+```powershell
+Remove-Item -LiteralPath "$env:LOCALAPPDATA\KIPRIS-MCP\cache" -Recurse -Force
 ```
 
-## 📖 사용 예시
+## 호출 제한 주의
 
-Claude Desktop에서 다음과 같이 질문할 수 있습니다:
+KIPRIS 공식 2024 가이드는 무료 사용자의 모든 상품 합산 호출을 월 1,000건 이하로 안내하며,
+계정 기준 초당 50건 이상 호출 시 이용이 제한될 수 있다고 설명합니다. 이 서버는 무한 retry를
+하지 않고 최대 3회, 지수 백오프를 사용합니다. 캐시가 있으면 공식 API를 다시 호출하지
+않습니다.
 
-### 특허 검색
-```
-삼성전자가 출원한 특허 중 등록된 것들을 보여줘
-```
+## 보안
 
-```
-충북대학교 산학협력단의 최근 특허를 검색해줘
-```
+- 키는 `KIPRIS_API_KEY` 환경변수에서만 읽습니다.
+- 키를 stdout/stderr, MCP 오류, 캐시, README, 테스트에 기록하지 않습니다.
+- 오류와 URL에서 `ServiceKey`, `accessKey`, `KIPRIS_API_KEY` 값을 마스킹합니다.
+- XML은 entity 확장을 막는 `defusedxml`로 파싱하고 크기를 제한합니다.
+- 다운로드 URL은 HTTP(S), 사용자정보/비표준 포트 부재, 공식 KIPRIS host allowlist를
+  확인합니다.
+- 다운로드 크기, PDF 페이지 수, MCP 텍스트 응답 크기를 제한합니다.
+- 모든 파일은 sanitize된 키와 atomic write로 저장해 path traversal과 부분 파일을 막습니다.
 
-### 특허 상세 정보
-```
-출원번호 1020200123456의 특허 상세 정보를 알려줘
-```
+## 개발 및 테스트
 
-### 인용 특허 분석
-```
-출원번호 1020180056789를 인용한 특허들을 찾아줘
-```
+실제 API 키 없이 전부 mock으로 실행됩니다.
 
-## 🧪 개발 & 테스트
-
-### MCP Inspector로 테스트
-
-```bash
-npx @modelcontextprotocol/inspector uv run korean-patent-mcp
+```powershell
+uv sync --project .\plugins\kipris --extra dev
+uv run --project .\plugins\kipris ruff check .\plugins\kipris\src .\plugins\kipris\tests
+uv run --project .\plugins\kipris pytest .\plugins\kipris\tests
 ```
 
-### Smithery Dev 모드
+MCP startup/schema는 실제 STDIO subprocess로 `initialize`와 `tools/list`까지 검증했습니다.
 
-```bash
-smithery dev
+## 제거
+
+1. Codex 플러그인 화면에서 KIPRIS를 제거합니다.
+2. CLI에 등록한 repo marketplace가 더 이상 필요 없으면 확인 후 제거합니다.
+
+```powershell
+codex plugin marketplace remove personal
 ```
 
-## 📁 프로젝트 구조
+3. 원한다면 위 캐시 폴더를 삭제합니다.
+4. 저장소 폴더를 삭제해도 외부 서버나 배포 자원은 남지 않습니다.
 
-```
-korean-patent-mcp/
-├── pyproject.toml          # 패키지 설정 (uv/pip 호환)
-├── smithery.yaml           # Smithery 배포 설정
-├── README.md
-├── .env.example
-└── src/
-    └── korean_patent_mcp/
-        ├── __init__.py
-        ├── server.py       # MCP 서버 & Tool 정의
-        └── kipris_api.py   # KIPRIS API 클라이언트
-```
+## 확인된 한계
 
-## 🔍 API 응답 형식
+- 실제 AccessKey를 제공받지 않았으므로 유료/인증된 live 검색은 실행하지 않았습니다.
+- KIPRIS의 `@KIPRIS` 명시 호출은 지원되지만, 플러그인 설명만으로 자동 호출을 100% 강제
+  차단한다고 주장하지 않습니다.
+- 일부 과거 공보는 이미지 PDF여서 텍스트가 없을 수 있습니다. 외부 OCR은 사용하지 않습니다.
+- section 분리는 한국 공보의 표제어를 이용한 보수적 휴리스틱입니다. 법적 검토에는 원본 PDF
+  페이지를 함께 확인하십시오.
+- 대표도면은 안정성을 위해 MCP image payload 대신 검증된 URL과 로컬 캐시 경로를 반환합니다.
+- PDF 도면 페이지를 이미지로 렌더링하는 기능은 포함하지 않았습니다.
+- 계정의 공식 잔여 호출량을 조회하는 KIPRIS API는 확인되지 않아 로컬 추정만 제공합니다.
+- 공식 날짜 오퍼레이션은 `YYYYMMDD` 한 날짜만 문서화합니다. 확인되지 않은 범위 구문을
+  만들지 않았으므로 `date_from`과 `date_to`가 같은 경우만 지원합니다.
 
-모든 Tool은 `response_format` 파라미터를 지원합니다:
+## 라이선스와 원본 사용 범위
 
-- `markdown` (기본값): 사람이 읽기 좋은 형식
-- `json`: 프로그래밍 처리에 적합한 구조화된 형식
-
-## ⚠️ 주의사항
-
-- KIPRIS API는 호출 제한이 있을 수 있습니다
-- 대량 검색 시 페이지네이션을 활용하세요
-- API 키는 절대 공개 저장소에 커밋하지 마세요
-
-## 📝 라이선스
-
-MIT License
-
-## 🤝 기여
-
-버그 리포트, 기능 제안, PR 모두 환영합니다!
-
-## 📞 Contact
-
-- **Tech Curator**: [https://techcurator.kr](https://techcurator.kr)
-- **DiME**: [https://www.dime.kr](https://www.dime.kr)
-- **E-mail**: jkh25@techcurator.kr / ceo@techcurator.kr
----
-
-Made with ❤️ for Korean patent research
+기반 저장소 `Tech-curator/korean-patent-mcp`는 MIT 라이선스였습니다. 해당 고지와 저작권은
+`LICENSE`에 보존했습니다. 이 구현은 원본의 KIPRIS 서비스/오퍼레이션 명칭을 참고했지만,
+Smithery/HTTP 서버 계층은 사용하지 않고 로컬 전용 구조로 다시 작성했습니다.
