@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import mimetypes
+import re
+import unicodedata
 from typing import Any
 
 from .cache import DiskCache
@@ -16,6 +18,24 @@ from .stats import UsageStats
 
 def _compact(value: str | None) -> str | None:
     return " ".join(value.split()) if value and value.strip() else None
+
+
+def _number_key(value: str | None) -> str:
+    return re.sub(r"[^0-9A-Za-z]", "", value or "")
+
+
+def _normalized_term(value: str) -> str:
+    return unicodedata.normalize("NFKC", " ".join(value.split())).casefold()
+
+
+def _evidence_snippet(text: str, term: str, width: int = 220) -> str:
+    folded = text.casefold()
+    index = folded.find(term.casefold())
+    if index < 0:
+        return text[:width]
+    start = max(0, index - width // 3)
+    end = min(len(text), start + width)
+    return text[start:end]
 
 
 class KiprisService:
@@ -40,6 +60,35 @@ class KiprisService:
         self.stats.tool("search_patents")
         page = max(1, int(criteria.pop("page", 1)))
         page_size = max(1, min(100, int(criteria.pop("page_size", 20))))
+        right_type = str(criteria.pop("right_type", "patent"))
+        sort_field = str(criteria.pop("sort_field", "application"))
+        sort_order = str(criteria.pop("sort_order", "desc"))
+        exact_terms = criteria.pop("exact_terms", None)
+        exact_match_fields = str(criteria.pop("exact_match_fields", "title_or_abstract"))
+        exact_match_mode = str(criteria.pop("exact_match_mode", "any"))
+        if right_type not in {"patent", "utility", "all"}:
+            raise ValidationError("right_type must be patent, utility, or all.")
+        if sort_field not in {"application", "publication", "announcement", "registration"}:
+            raise ValidationError(
+                "sort_field must be application, publication, announcement, or registration."
+            )
+        if sort_order not in {"asc", "desc"}:
+            raise ValidationError("sort_order must be asc or desc.")
+        if exact_match_fields not in {"title", "abstract", "title_or_abstract"}:
+            raise ValidationError(
+                "exact_match_fields must be title, abstract, or title_or_abstract."
+            )
+        if exact_match_mode not in {"any", "all"}:
+            raise ValidationError("exact_match_mode must be any or all.")
+        if exact_terms is not None and not isinstance(exact_terms, list):
+            raise ValidationError("exact_terms must be a list of literal terms.")
+        exact_terms = [
+            compact for term in (exact_terms or []) if (compact := _compact(str(term))) is not None
+        ]
+        if len(exact_terms) > 20:
+            raise ValidationError("exact_terms accepts at most 20 terms.")
+        if any(len(term) > 200 for term in exact_terms):
+            raise ValidationError("Each exact term must be 200 characters or fewer.")
         criteria = {
             key: _compact(value) if isinstance(value, str) else value
             for key, value in criteria.items()
@@ -50,52 +99,208 @@ class KiprisService:
             criteria["date_field"] = date_field
         if not criteria:
             raise ValidationError("Provide at least one patent search criterion.")
+        query_criteria = dict(criteria)
 
-        cache_payload = {"criteria": criteria, "page": page, "page_size": page_size}
+        cache_payload = {
+            "criteria": criteria,
+            "page": page,
+            "page_size": page_size,
+            "right_type": right_type,
+            "sort_field": sort_field,
+            "sort_order": sort_order,
+        }
         cache_key = self.cache.key(cache_payload)
         cached = self.cache.get_json("search", cache_key, self.settings.search_ttl_seconds)
         if cached is not None:
             self.stats.cache_event(True)
-            return {**cached, "cache_hit": True, "source": "KIPRIS API cached response"}
-        self.stats.cache_event(False)
-
-        cpc = criteria.pop("cpc", None)
-        if cpc:
-            if criteria:
-                raise ValidationError(
-                    "The official CPC operation cannot combine CPC with other fields. "
-                    "Run CPC first, then refine locally."
-                )
-            operation = "cpcSearchInfo"
-            params = {
-                "cpcNumber": cpc,
-                "patent": "true",
-                "utility": "true",
-                "docsStart": page,
-                "docsCount": page_size,
-                "descSort": "true",
-                "sortSpec": "AD",
+            base_result = {
+                **cached,
+                "cache_hit": True,
+                "source": "KIPRIS API cached response",
             }
         else:
-            operation = "getAdvancedSearch"
-            params = self._advanced_params(criteria, page, page_size)
+            self.stats.cache_event(False)
+            cpc = criteria.pop("cpc", None)
+            if cpc:
+                if criteria:
+                    raise ValidationError(
+                        "The official CPC operation cannot combine CPC with other fields. "
+                        "Run CPC first, then refine locally."
+                    )
+                operation = "cpcSearchInfo"
+                params = self._search_controls(right_type, sort_field, sort_order, page, page_size)
+                params.pop("pageNo", None)
+                params.pop("numOfRows", None)
+                params.update({"cpcNumber": cpc, "docsStart": page, "docsCount": page_size})
+            else:
+                operation = "getAdvancedSearch"
+                params = self._advanced_params(
+                    criteria,
+                    page,
+                    page_size,
+                    right_type=right_type,
+                    sort_field=sort_field,
+                    sort_order=sort_order,
+                )
 
-        root = await self.client.request(operation, params, "search")
-        result = self.client.parse_search(root)
-        result.update(
-            {
-                "page_size": len(result["patents"]),
-                "has_more": page * page_size < result["total_count"],
-                "next_page": page + 1 if page * page_size < result["total_count"] else None,
-                "cache_hit": False,
-                "source": "KIPRIS Plus official REST API",
-            }
+            root = await self.client.request(operation, params, "search")
+            result = self.client.parse_search(root)
+            api_page_size = len(result["patents"])
+            result.update(
+                {
+                    "requested_page_size": page_size,
+                    "api_page_size": api_page_size,
+                    "has_more": page * page_size < result["total_count"],
+                    "next_page": (page + 1 if page * page_size < result["total_count"] else None),
+                    "cache_hit": False,
+                    "source": "KIPRIS Plus official REST API",
+                    "query_criteria": query_criteria,
+                }
+            )
+            self.cache.put_json("search", cache_key, result)
+            base_result = result
+
+        return self._apply_exact_filter(
+            base_result,
+            exact_terms=exact_terms,
+            fields=exact_match_fields,
+            mode=exact_match_mode,
+            right_type=right_type,
+            sort_field=sort_field,
+            sort_order=sort_order,
         )
-        self.cache.put_json("search", cache_key, result)
-        return result
 
     @staticmethod
-    def _advanced_params(criteria: dict[str, Any], page: int, page_size: int) -> dict[str, Any]:
+    def _search_controls(
+        right_type: str,
+        sort_field: str,
+        sort_order: str,
+        page: int,
+        page_size: int,
+    ) -> dict[str, Any]:
+        rights = {
+            "patent": ("true", "false"),
+            "utility": ("false", "true"),
+            "all": ("true", "true"),
+        }
+        sort_specs = {
+            "application": "AD",
+            "publication": "OPD",
+            "announcement": "PD",
+            "registration": "GD",
+        }
+        patent, utility = rights[right_type]
+        return {
+            "patent": patent,
+            "utility": utility,
+            "lastvalue": "",
+            "pageNo": page,
+            "numOfRows": page_size,
+            "sortSpec": sort_specs[sort_field],
+            "descSort": "true" if sort_order == "desc" else "false",
+        }
+
+    @classmethod
+    def _apply_exact_filter(
+        cls,
+        result: dict[str, Any],
+        *,
+        exact_terms: list[str],
+        fields: str,
+        mode: str,
+        right_type: str,
+        sort_field: str,
+        sort_order: str,
+    ) -> dict[str, Any]:
+        source_patents = result.get("patents", [])
+        field_names = {
+            "title": ("title",),
+            "abstract": ("abstract",),
+            "title_or_abstract": ("title", "abstract"),
+        }[fields]
+        filtered: list[dict[str, Any]] = []
+        normalized_terms = [(term, _normalized_term(term)) for term in exact_terms]
+        for patent in source_patents:
+            evidence: list[dict[str, str]] = []
+            matched_terms: list[str] = []
+            for original_term, normalized_term in normalized_terms:
+                term_matched = False
+                for field in field_names:
+                    text = patent.get(field) or ""
+                    if normalized_term in _normalized_term(text):
+                        term_matched = True
+                        evidence.append(
+                            {
+                                "term": original_term,
+                                "field": field,
+                                "snippet": _evidence_snippet(text, original_term),
+                                "match_type": (
+                                    "literal_case_insensitive"
+                                    if original_term.casefold() in text.casefold()
+                                    else "nfkc_casefold"
+                                ),
+                            }
+                        )
+                if term_matched:
+                    matched_terms.append(original_term)
+            keep = not exact_terms or (
+                len(matched_terms) == len(exact_terms) if mode == "all" else bool(matched_terms)
+            )
+            if keep:
+                item = dict(patent)
+                if exact_terms:
+                    item["matched_terms"] = matched_terms
+                    item["match_evidence"] = evidence
+                filtered.append(item)
+
+        dates = [
+            digits
+            for patent in source_patents
+            if (digits := re.sub(r"\D", "", patent.get("application_date") or ""))
+        ]
+        output = dict(result)
+        output["patents"] = filtered
+        output["page_size"] = len(filtered)
+        output["returned_count"] = len(filtered)
+        output["search_parameters"] = {
+            "criteria": result.get("query_criteria", {}),
+            "right_type": right_type,
+            "sort_field": sort_field,
+            "sort_order": sort_order,
+        }
+        output["review_scope"] = {
+            "screened_count": len(source_patents),
+            "returned_count": len(filtered),
+            "api_total_count": result.get("total_count", 0),
+            "screened_application_date_from": min(dates) if dates else None,
+            "screened_application_date_to": max(dates) if dates else None,
+            "page": result.get("page", 1),
+            "has_more_api_results": bool(result.get("has_more")),
+            "next_page": result.get("next_page"),
+            "scope_note": (
+                "Only the returned API page was screened; api_total_count was not fully reviewed."
+            ),
+        }
+        output["exact_filter"] = {
+            "applied": bool(exact_terms),
+            "terms": exact_terms,
+            "fields": fields,
+            "mode": mode,
+            "matched_count": len(filtered) if exact_terms else None,
+        }
+        return output
+
+    @classmethod
+    def _advanced_params(
+        cls,
+        criteria: dict[str, Any],
+        page: int,
+        page_size: int,
+        *,
+        right_type: str = "all",
+        sort_field: str = "application",
+        sort_order: str = "desc",
+    ) -> dict[str, Any]:
         mapping = {
             "keyword": "word",
             "applicant": "applicant",
@@ -131,17 +336,7 @@ class KiprisService:
             if field not in date_mapping:
                 raise ValidationError("date_field is invalid.")
             params[date_mapping[field]] = start
-        params.update(
-            {
-                "patent": "true",
-                "utility": "true",
-                "lastvalue": "",
-                "pageNo": page,
-                "numOfRows": page_size,
-                "sortSpec": "AD",
-                "descSort": "true",
-            }
-        )
+        params.update(cls._search_controls(right_type, sort_field, sort_order, page, page_size))
         return params
 
     async def get_patent(
@@ -164,32 +359,57 @@ class KiprisService:
             raise ValidationError("Provide exactly one patent identifier.")
         field, raw = next(iter(supplied.items()))
         number = normalize_patent_number(raw, field.replace("_", " "))
-        key = self.cache.key({field: number})
-        cached = self.cache.get_json("detail", key, self.settings.detail_ttl_seconds)
+        request_key = self.cache.key({"detail_schema": 2, field: number})
+        cached = self.cache.get_json("detail", request_key, self.settings.detail_ttl_seconds)
         if cached is not None:
             self.stats.cache_event(True)
             return {**cached, "cache_hit": True}
         self.stats.cache_event(False)
-        params = self._advanced_params({field: number}, page=1, page_size=5)
-        root = await self.client.request("getAdvancedSearch", params, "detail")
-        result = self.client.parse_search(root)
-        exact = next(
-            (
-                patent
-                for patent in result["patents"]
-                if (patent.get(field) or "").replace("-", "") == number
-            ),
-            result["patents"][0] if result["patents"] else None,
+        if field == "application_number":
+            application_number = number
+        else:
+            params = self._advanced_params(
+                {field: number},
+                page=1,
+                page_size=5,
+                right_type="all",
+            )
+            search_root = await self.client.request("getAdvancedSearch", params, "detail")
+            search_result = self.client.parse_search(search_root)
+            exact = next(
+                (
+                    patent
+                    for patent in search_result["patents"]
+                    if _number_key(patent.get(field)) == _number_key(number)
+                ),
+                None,
+            )
+            if exact is None or not exact.get("application_number"):
+                raise ApiError(f"No exact KIPRIS patent matched {field}.")
+            application_number = normalize_patent_number(
+                exact["application_number"], "application number"
+            )
+
+        detail_root = await self.client.request(
+            "getBibliographyDetailInfoSearch",
+            {"applicationNumber": application_number},
+            "detail",
         )
-        if exact is None:
-            raise ApiError(f"No KIPRIS patent matched {field}.")
+        detail = self.client.parse_bibliography_detail(detail_root)
+        if _number_key(detail.get("application_number")) != _number_key(application_number):
+            raise ApiError("KIPRIS bibliography detail returned a different application number.")
         output = {
-            **exact,
+            **detail,
             "identifier_used": {field: number},
-            "source": "KIPRIS Plus official REST API",
+            "source": "KIPRIS Plus official bibliography-detail REST API",
             "cache_hit": False,
         }
-        self.cache.put_json("detail", key, output)
+        self.cache.put_json("detail", request_key, output)
+        application_key = self.cache.key(
+            {"detail_schema": 2, "application_number": application_number}
+        )
+        if application_key != request_key:
+            self.cache.put_json("detail", application_key, output)
         return output
 
     async def get_representative_drawing(self, application_number: str) -> dict[str, Any]:

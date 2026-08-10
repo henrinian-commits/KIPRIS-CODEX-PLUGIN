@@ -62,16 +62,26 @@ async def search_patents(
     date_field: Literal[
         "application", "publication", "announcement", "registration"
     ] = "application",
+    right_type: Literal["patent", "utility", "all"] = "patent",
+    sort_field: Literal[
+        "application", "publication", "announcement", "registration"
+    ] = "application",
+    sort_order: Literal["asc", "desc"] = "desc",
+    exact_terms: list[str] | None = None,
+    exact_match_fields: Literal["title", "abstract", "title_or_abstract"] = ("title_or_abstract"),
+    exact_match_mode: Literal["any", "all"] = "any",
     page: int = 1,
     page_size: int = 20,
 ) -> dict:
     """Search Korean patents and utility models through the official KIPRIS Plus REST API.
 
     Use only in an explicitly initiated KIPRIS patent workflow. This search never downloads a
-    full-text PDF. CPC is supported by the official CPC operation and cannot be combined with
-    other criteria in a single request. The official date operation documents an exact date only;
-    use the same value for date_from/date_to. publication_number means 공개번호;
-    announcement_number means 공고번호.
+    full-text PDF. Use exact_terms for deterministic literal matching within the title and/or
+    abstract of this API page; it does not search claims or later pages. The response reports the
+    screened count, date range, and whether more API pages exist. CPC is supported by the official
+    CPC operation and cannot be combined with other criteria in a single request. The official date
+    operation documents an exact date only; use the same value for date_from/date_to.
+    publication_number means 공개번호; announcement_number means 공고번호.
     """
     try:
         return await service().search_patents(
@@ -87,6 +97,12 @@ async def search_patents(
             date_from=date_from,
             date_to=date_to,
             date_field=date_field,
+            right_type=right_type,
+            sort_field=sort_field,
+            sort_order=sort_order,
+            exact_terms=exact_terms,
+            exact_match_fields=exact_match_fields,
+            exact_match_mode=exact_match_mode,
             page=page,
             page_size=page_size,
         )
@@ -100,10 +116,12 @@ async def get_patent(
     publication_number: str | None = None,
     registration_number: str | None = None,
 ) -> dict:
-    """Get one patent's summary and bibliographic details without downloading its full text.
+    """Get one patent's official bibliography details without downloading its full-text PDF.
 
     Supply exactly one identifier. Use this after the user selects a search result or directly
-    supplies a Korean application, publication (공개), or registration number.
+    supplies a Korean application, publication (공개), or registration number. Identifier matching
+    is exact; a nearby search result is never substituted. Claim text returned incidentally by the
+    official bibliography endpoint is intentionally omitted from this ordinary detail response.
     """
     try:
         return await service().get_patent(

@@ -165,6 +165,149 @@ class KiprisClient:
         return {"patents": patents, "total_count": total, "page": page}
 
     @staticmethod
+    def parse_bibliography_detail(root) -> dict[str, Any]:
+        """Parse the official bibliography-detail response without exposing claim text."""
+
+        summary = next(
+            (
+                element
+                for element in root.iter()
+                if local_name(element.tag).lower() == "bibliosummaryinfo"
+            ),
+            None,
+        )
+        if summary is None:
+            raise ApiError("KIPRIS did not return bibliography detail for that application.")
+
+        def records(record_name: str, fields: tuple[str, ...]) -> list[dict[str, str]]:
+            output: list[dict[str, str]] = []
+            for element in root.iter():
+                if local_name(element.tag).lower() != record_name.lower():
+                    continue
+                record = {
+                    field: value
+                    for field in fields
+                    if (value := direct_text(element, field)) is not None
+                }
+                if record:
+                    output.append(record)
+            return output
+
+        ipc_records = records("ipcInfo", ("ipcNumber", "ipcDate"))
+        applicants = records(
+            "applicantInfo",
+            ("name", "engName", "code", "country"),
+        )
+        inventors = records("inventorInfo", ("name", "engName", "country"))
+        agents = records("agentInfo", ("name", "engName", "code", "country"))
+        priorities = records(
+            "priorityInfo",
+            (
+                "priorityApplicationCountry",
+                "priorityApplicationDate",
+                "priorityApplicationNumber",
+            ),
+        )
+        legal_status = records(
+            "legalStatusInfo",
+            (
+                "receiptDate",
+                "documentName",
+                "documentEngName",
+                "commonCodeName",
+                "receiptNumber",
+            ),
+        )
+        family_records = records("familyInfo", ("familyApplicationNumber",))
+
+        claim_count_raw = direct_text(summary, "claimCount")
+        try:
+            claim_count = int(claim_count_raw) if claim_count_raw is not None else None
+        except ValueError:
+            claim_count = None
+
+        application_number = direct_text(summary, "applicationNumber")
+        publication_number = direct_text(summary, "openNumber", "OpeningNumber")
+        announcement_number = direct_text(
+            summary, "publicationNumber", "publicNumber", "PublicNumber"
+        )
+        registration_number = direct_text(
+            summary, "registerNumber", "registrationNumber", "RegistrationNumber"
+        )
+
+        def compact_number(value: str | None) -> str | None:
+            compacted = "".join(character for character in (value or "") if character.isalnum())
+            return compacted or None
+
+        image = next(
+            (
+                element
+                for element in root.iter()
+                if local_name(element.tag).lower() == "imagepathinfo"
+            ),
+            None,
+        )
+
+        return {
+            "title": direct_text(summary, "inventionTitle", "InventionName"),
+            "title_english": direct_text(summary, "inventionTitleEng"),
+            "application_type": direct_text(summary, "applicationFlag"),
+            "application_number": compact_number(application_number),
+            "publication_number": compact_number(publication_number),
+            "announcement_number": compact_number(announcement_number),
+            "registration_number": compact_number(registration_number),
+            "application_date": direct_text(summary, "applicationDate"),
+            "publication_date": direct_text(summary, "openDate", "OpeningDate"),
+            "announcement_date": direct_text(summary, "publicationDate", "PublicDate"),
+            "registration_date": direct_text(
+                summary, "registerDate", "registrationDate", "RegistrationDate"
+            ),
+            "status": direct_text(summary, "registerStatus", "RegistrationStatus"),
+            "claim_count": claim_count,
+            "abstract": first_text(root, "astrtCont", "Abstract"),
+            "ipc": "|".join(
+                record["ipcNumber"] for record in ipc_records if record.get("ipcNumber")
+            )
+            or None,
+            "ipc_codes": [record["ipcNumber"] for record in ipc_records if record.get("ipcNumber")],
+            "applicant": "|".join(record["name"] for record in applicants if record.get("name"))
+            or None,
+            "applicants": applicants,
+            "inventor": "|".join(record["name"] for record in inventors if record.get("name"))
+            or None,
+            "inventors": inventors,
+            "agents": agents,
+            "priorities": priorities,
+            "family_application_numbers": [
+                record["familyApplicationNumber"]
+                for record in family_records
+                if record.get("familyApplicationNumber")
+            ],
+            "original_application": {
+                key: value
+                for key, value in {
+                    "number": direct_text(summary, "originalApplicationNumber"),
+                    "date": direct_text(summary, "originalApplicationDate"),
+                    "kind": direct_text(summary, "originalApplicationKind"),
+                }.items()
+                if value is not None
+            }
+            or None,
+            "examination_request": {
+                key: value
+                for key, value in {
+                    "requested": direct_text(summary, "originalExaminationRequestFlag"),
+                    "date": direct_text(summary, "originalExaminationRequestDate"),
+                }.items()
+                if value is not None
+            }
+            or None,
+            "legal_status_event_count": len(legal_status),
+            "recent_legal_status_events": legal_status[-10:],
+            "drawing_url": direct_text(image, "largePath") if image is not None else None,
+        }
+
+    @staticmethod
     def parse_file_lookup(root) -> dict[str, str] | None:
         path = first_text(root, "largePath", "path", "Path")
         if not path:
